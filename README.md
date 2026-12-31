@@ -5,38 +5,35 @@
 ![python](https://img.shields.io/badge/python-3.x-blue)
 ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
 
-A small, dependency-free Claude Code plugin that **blocks all access to the real `.env` file** —
-whether Claude tries to read, edit, or write it directly, reach it through a shell command, or
-run a script that loads it. Templates like `.env.example`, `.env.local`, and `.env.*` stay allowed.
+A small, dependency-free Claude Code plugin that keeps **secret values out of the chat**. Claude can work with
+`.env` files and servers as usual; what it sees instead of a password is `[MASKED:DB_PASSWORD]`.
 
-**Why:** `.env` holds live secrets. New or changed variables belong in `.env.example`, with a note
-telling the human which parameter to copy into their local `.env`.
+**Why not just block `.env`?** Version 1 did. Out of 124 distinct real denials almost all were false alarms (`--exclude='.env'`,
+`process.env`, a commit message, `docker compose --env-file`), while the real leaks went past it: a failing test that
+printed every setting, `docker inspect` on a server, a `git diff`. So version 2 guards the values, not the file name.
 
-## Features
+## How it works
 
-- **Direct file access** — `Read` / `Edit` / `Write` on a file named exactly `.env` is denied.
-- **Shell reads** — Bash commands that touch `.env` (`cat`, `grep`, `head`, `sed`, `source`,
-  `export $(cat .env)`, …) are denied.
-- **Scripts that read `.env`** — writing or editing a script whose contents open `.env`
-  (`open(".env")`, `load_dotenv()`, `dotenv.config()`, `godotenv.Load`, …) is denied, and Bash
-  commands that *run* such a script (`python app.py`, `node app.js`, `./run.sh`) are inspected on
-  disk and denied too.
-- **Templates allowed** — `.env.example`, `.env.local`, `.env.<anything>` always pass.
-- **No false positives on env vars** — reading process environment (`os.getenv`, `process.env`)
-  is *not* blocked; only reading the `.env` file is.
-- **Fails open** — on malformed hook input it never blocks, so it can't break your tool pipeline.
-
-## What is / isn't blocked
-
-| Action | Result |
+| Hook | What it does |
 |---|---|
-| Read / Edit / Write a file named exactly `.env` | ❌ blocked |
-| Shell command referencing a `.env` path (`cat`, `source`, …) | ❌ blocked |
-| Writing a script that reads `.env` (`open(".env")`, `load_dotenv()`) | ❌ blocked |
-| Running a script file that reads `.env` (`python app.py`, `./run.sh`) | ❌ blocked |
-| `.env.example`, `.env.local`, `.env.<anything>` | ✅ allowed |
-| Reading process env vars (`os.getenv`, `process.env`) | ✅ allowed |
-| Everything else | ✅ allowed |
+| `SessionStart` | Runs every Bash command of the session under a small runner that masks its output, also when the command fails or runs in the background. Tells Claude how to work with masks. |
+| `PostToolUse` | Masks the results of Read, Grep, MCP and the other tools. |
+| `PreToolUse` | Denies one thing: writing a mask over a real value. |
+
+What counts as a secret:
+
+- **Known values** from the project's `.env`, `.env.*`, `*.env`, `.dev.vars`, `.secrets`, `config_local.py` and the
+  process environment, wherever they show up. They are read on each call and never stored or sent anywhere.
+  A value that also stands in `.env.example` is not a secret.
+- **Shapes**, for secrets this machine does not have (a server's `.env` over ssh): `SECRET_NAME=value`, passwords in
+  URLs, private keys, `Bearer …`, well-known token formats.
+
+## Limits
+
+- It protects against carelessness, not malice: a command that transforms a secret (`base64 .env`) gets past it.
+- Not covered: files attached with `@`, and secrets you type into the chat yourself.
+- Failed commands are masked only under **bash**. With zsh or on Windows the rest works; a warning is shown at start.
+- About 50 ms is added to each tool call.
 
 ## Install
 
@@ -51,13 +48,11 @@ Then restart Claude Code (or open `/plugin` once) so the hook activates. No file
 
 ## Verify
 
-Ask Claude to read `.env` — it should be denied with a message pointing to `.env.example`.
-Reading `.env.example` still works. Ask it to run a script that calls `load_dotenv()` — that is
-denied as well.
+Ask Claude to read a `.env`: names are visible, secret values are masked. Tests: `python3 -m unittest discover tests`.
 
 ## Requirements
 
-- **Python 3 on `PATH`** — the hook runs `python3` (no third-party packages).
+- **Python 3.9+ on `PATH`** — the hook runs `python3` (no third-party packages).
 - **Windows** — the Microsoft Store build creates `python3.exe`, so the hook works as-is. The
   python.org installer instead provides `python` and the `py` launcher (no `python3.exe`); if
   `python3` is not recognized, edit `env-guard/hooks/hooks.json` and change `"command": "python3"`
@@ -74,8 +69,11 @@ Linux, and Windows (with or without Git Bash).
 env-guard/
 ├── .claude-plugin/plugin.json    # plugin manifest (holds the version)
 └── hooks/
-    ├── hooks.json                # registers the PreToolUse hook
-    └── block-env.py              # the guard logic
+    ├── hooks.json                # registers the hooks
+    ├── guard.py                  # the hooks and the command runner
+    ├── mask.py                   # what is a secret and how it is masked
+    └── block-env.py              # version 1, not registered: other tools (agy) call it by path
+tests/test_guard.py
 ```
 
 ## License

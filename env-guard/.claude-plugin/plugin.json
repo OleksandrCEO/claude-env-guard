@@ -1,7 +1,7 @@
 {
   "name": "env-guard",
-  "version": "1.0.3",
-  "description": "PreToolUse guard that blocks access to the real .env file (reading, editing, writing, or shell reads), while allowing .env.example and .env.* templates.",
+  "version": "2.0.0",
+  "description": "Keeps secret values out of the chat: masks them in the output of commands, Read, Grep and MCP tools, while commands keep using the real .env files.",
   "author": {
     "name": "Oleksandr Moiseiuk"
   }

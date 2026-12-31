@@ -8,7 +8,7 @@
     {
       "name": "env-guard",
       "source": "./env-guard",
-      "description": "Blocks Claude Code from reading, editing, or shell-reading the real .env file; allows .env.example and .env.* templates."
+      "description": "Keeps secret values out of the chat: masks them in the output of commands, Read, Grep and MCP tools, while commands keep using the real .env files."
     }
   ]
 }
