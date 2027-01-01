@@ -5,7 +5,8 @@ Claude Code plugin that keeps secret values out of the chat: it masks them in to
 Layout:
 - `env-guard/hooks/mask.py` — what is a secret and how it is masked
 - `env-guard/hooks/guard.py` — the hooks, and the runner every Bash command goes through
-- `env-guard/hooks/block-env.py` — version 1, not registered here; the agy hook in `/home/config` calls it by path
+- `env-guard/hooks/agy.py` — the same for Antigravity (agy); not registered here, `/home/config` puts it into agy's
+  `hooks.json` by path
 - `tests/test_guard.py` — `python3 -m unittest discover tests`; made-up secrets only
 - `env-guard/hooks/hooks.json` — hook registration (must use the
   `{ "hooks": { ... } }` wrapper; loaded automatically from this standard path,

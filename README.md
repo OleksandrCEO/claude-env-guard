@@ -50,6 +50,18 @@ Then restart Claude Code (or open `/plugin` once) so the hook activates. No file
 
 Ask Claude to read a `.env`: names are visible, secret values are masked. Tests: `python3 -m unittest discover tests`.
 
+## Antigravity (agy)
+
+`agy.py` gives agy 1.6+ the same masking. Add it to `~/.gemini/config/hooks.json`, with the full path to your copy:
+
+```json
+{"env-guard": {
+  "SessionStart": [{"type": "command", "command": "python3 -I /path/to/env-guard/hooks/agy.py"}],
+  "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 -I /path/to/env-guard/hooks/agy.py"}]}],
+  "PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 -I /path/to/env-guard/hooks/agy.py"}]}]
+}}
+```
+
 ## Requirements
 
 - **Python 3.9+ on `PATH`** — the hook runs `python3` (no third-party packages).
@@ -72,7 +84,7 @@ env-guard/
     ├── hooks.json                # registers the hooks
     ├── guard.py                  # the hooks and the command runner
     ├── mask.py                   # what is a secret and how it is masked
-    └── block-env.py              # version 1, not registered: other tools (agy) call it by path
+    └── agy.py                    # the same for Antigravity (agy), see below
 tests/test_guard.py
 ```
 

@@ -219,6 +219,44 @@ class Hooks(unittest.TestCase):
             self.assertEqual(bool(self.hook("PreToolUse", tool_name=tool, tool_input=tool_input)), denied, (tool,
                                                                                                             tool_input))
 
+    def agy(self, event: str, name: str = "", **data: Any) -> dict[str, Any]:
+        args = data.pop("args", {})
+        run = subprocess.run([sys.executable, "-I", str(HOOKS / "agy.py")], env=self.env, text=True,
+                             capture_output=True, check=True,
+                             input=json.dumps({"hookEventName": event, "cwd": str(self.root / "back"),
+                                               "toolCall": {"name": name, "args": args}, **data}))
+        return json.loads(run.stdout) if run.stdout.strip() else {}
+
+    def test_agy_masks_results(self) -> None:
+        env = (self.root / "back/.env").read_text().replace("\n", "\r\n")
+        for name, args in (("run_command", {"CommandLine": "cat .env; exit 3"}), ("read_file", {"Path": ".env"}),
+                           ("manage_task", {"TaskId": "1"})):
+            out = self.agy("PostToolUse", name, args=args, result=f"Command exited with code 3.\n\n{env}{PEM}")
+            self.assertNotIn(PW, out["overwriteResult"])
+            self.assertNotIn("MIIE", out["overwriteResult"])
+            self.assertIn("DEBUG=true", out["overwriteResult"])
+        self.assertIn("MASKED", self.agy("PostToolUse", "x", result="", error=f"bad {PW}")["overwriteResult"])
+        self.assertEqual(self.agy("PostToolUse", "run_command", args={"CommandLine": "ls"}, result="a.py"), {})
+
+    def test_agy_denies_only_writing_a_mask(self) -> None:
+        text = "DB_PASSWORD=" + M.mask(PW, {PW: "DB_PASSWORD"})
+        for name, args, denied in (
+                ("write_file", {"Path": ".env", "Content": text}, True),
+                ("edit_file", {"Path": ".env", "Target": "DEBUG=true", "Replacement": text}, True),
+                ("run_command", {"CommandLine": f"echo '{text}' > .env"}, True),
+                ("write_file", {"Path": "report.md", "Content": text}, False),
+                ("edit_file", {"Path": ".env", "Target": "DEBUG=true", "Replacement": "DEBUG=false"}, False),
+                ("read_file", {"Path": ".env"}, False),
+                ("run_command", {"CommandLine": "docker compose --env-file .env up -d"}, False)):
+            self.assertEqual(self.agy("PreToolUse", name, args=args).get("decision") == "deny", denied, (name, args))
+
+    def test_agy_withholds_on_failure(self) -> None:
+        self.assertIn("withheld", self.agy("PostToolUse", "x", args=["not", "a", "dict"], result=PW)["overwriteResult"])
+        self.assertEqual(self.agy("PreToolUse", "x", args=["not", "a", "dict"])["decision"], "deny")
+
+    def test_agy_is_told_about_masks(self) -> None:
+        self.assertIn("[MASKED:", json.dumps(self.agy("SessionStart")["injectSteps"]))
+
     def test_former_false_alarms_pass(self) -> None:
         for command in ("grep -rn x . --exclude='.env'", "docker compose --env-file backend/.env up -d",
                         "git commit -m 'document .env'",

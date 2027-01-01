@@ -78,18 +78,18 @@ def session_start() -> None:
                                                         "additionalContext": CONTEXT}}))
 
 
-def _strings(value: Any) -> Iterator[str]:
+def strings(value: Any) -> Iterator[str]:
     if isinstance(value, str):
         yield value
     elif isinstance(value, (dict, list)):
         for item in value.values() if isinstance(value, dict) else value:
-            yield from _strings(item)
+            yield from strings(item)
 
 
 def _written_mask(tool: str, tool_input: dict[str, Any], cwd: str) -> "str | None":
     """The mask this call would write over a real value. Quoting a mask in a report or a commit is fine."""
     if tool == "Bash" or tool.startswith("mcp__"):
-        texts, kept = "\n".join(_strings(tool_input)), ""
+        texts, kept = "\n".join(strings(tool_input)), ""
         if not _SECRET_FILE_MENTION.search(texts):
             return None
     elif tool == "Edit":
@@ -107,13 +107,19 @@ def _written_mask(tool: str, tool_input: dict[str, Any], cwd: str) -> "str | Non
     return next((m for m in MARKER.findall(texts) if m not in kept), None)
 
 
-def pre_tool_use(data: dict[str, Any]) -> None:
+def mask_denial(data: dict[str, Any]) -> "str | None":
+    """Why this call may not run, or None."""
     found = _written_mask(data.get("tool_name", ""), data.get("tool_input") or {}, data.get("cwd") or os.getcwd())
-    if found:
-        emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=(
-            f"{found} is env-guard's mask, not the real value: writing it would destroy the secret. "
-            "Change only the lines you need (a narrower Edit, or sed / a script that leaves that line alone), "
-            "or let a shell command carry the value without printing it."))
+    return found and (
+        f"{found} is env-guard's mask, not the real value: writing it would destroy the secret. "
+        "Change only the lines you need (a narrower Edit, or sed / a script that leaves that line alone), "
+        "or let a shell command carry the value without printing it.")
+
+
+def pre_tool_use(data: dict[str, Any]) -> None:
+    reason = mask_denial(data)
+    if reason:
+        emit("PreToolUse", permissionDecision="deny", permissionDecisionReason=reason)
 
 
 def _folders(cwd: str, command: str) -> set[str]:
@@ -122,10 +128,11 @@ def _folders(cwd: str, command: str) -> set[str]:
     return {cwd, *filter(os.path.isdir, named)}
 
 
-def post_tool_use(data: dict[str, Any]) -> None:
+def masked_response(data: dict[str, Any]) -> Any:
+    """The tool's response with the secrets masked, or None if there is nothing to change."""
     response = data.get("tool_response")
     if response is None or isinstance(response, dict) and response.get("isImage"):
-        return
+        return None
     tool: str = data.get("tool_name", "")
     tool_input: dict[str, Any] = data.get("tool_input") or {}
     cwd: str = data.get("cwd") or os.getcwd()
@@ -136,7 +143,12 @@ def post_tool_use(data: dict[str, Any]) -> None:
     # MCP answers are full of `token: <id>` that Claude needs; the certain rules still apply to them.
     masked = mask_all(response, known_secrets(folders, os.environ), env=not source,
                       pairs=not source and not tool.startswith("mcp__"))
-    if masked != response:
+    return masked if masked != response else None
+
+
+def post_tool_use(data: dict[str, Any]) -> None:
+    masked = masked_response(data)
+    if masked is not None:
         emit("PostToolUse", updatedToolOutput=masked)
 
 
