@@ -1,7 +1,10 @@
 """Run: python3 -m unittest discover tests. Every secret here is made up."""
+import contextlib
 import json
 import os
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -126,7 +129,7 @@ class Hooks(unittest.TestCase):
                               ("echo hi; wait; echo done", (0, "hi\ndone\n")), ("echo a; wait -n; echo b", (0,
                                                                                                             "a\nb\n")),
                               (f"exec > {log}; echo hi", (0, "")), ("set -eu; echo x; false; echo y", (1, "x\n")),
-                              ("echo x; kill -9 $$", (137, "x\n")), ("echo ${__ENV_GUARD:-unset}", (0, "unset\n"))):
+                              ("echo x; kill -9 $$", (137, "x\n")), ("bash -c 'echo ${__ENV_GUARD:-unset}'", (0, "unset\n"))):
             code, out, seconds = self.bash(command)
             self.assertEqual((code, out), want, command)
             self.assertLess(seconds, 2, command)
@@ -192,6 +195,24 @@ class Hooks(unittest.TestCase):
         self.hook("SessionStart")
         self.hook("SessionStart")
         self.assertEqual((self.root / "env.sh").read_text().count("BASH_EXECUTION_STRING:-"), 1)
+
+    def test_plugin_update_in_an_open_session(self) -> None:
+        """Snippets of two versions used to start each other's runner forever."""
+        old, files = self.root / "old", [self.root / f"sessionstart-hook-{i}.sh" for i in (0, 1)]
+        shutil.copytree(HOOKS, old)
+        for hooks, file in ((old, files[0]), (old, files[1]), (HOOKS, files[1])):
+            subprocess.run([sys.executable, "-I", str(hooks / "guard.py")], text=True, capture_output=True, check=True,
+                           env={**self.env, "CLAUDE_ENV_FILE": str(file)}, input='{"hook_event_name": "SessionStart"}')
+        text = "".join(f.read_text() for f in files)
+        self.assertEqual((text.count("BASH_EXECUTION_STRING:-"), str(old) in text), (1, False))
+        (self.root / "twice.sh").write_text(text * 2)
+        shell = subprocess.Popen(["bash", "-c", f"source {self.root}/twice.sh; eval 'echo hi'"], text=True,
+                                 stdout=subprocess.PIPE, start_new_session=True)
+        try:
+            self.assertEqual(shell.communicate(timeout=5)[0], "hi\n")
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(shell.pid, signal.SIGKILL)
 
     def test_read(self) -> None:
         text = (self.root / "back/.env").read_text()
