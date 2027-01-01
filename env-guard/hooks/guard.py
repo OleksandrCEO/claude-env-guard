@@ -42,7 +42,8 @@ _FOLDER_ARGUMENT: re.Pattern[str] = re.compile(r"(?:\bcd|\s-C)\s+[\"']?([^\s;&|\
 
 # Sourced by bash before each command. The shell hands its own command over to the runner and is replaced by it, so
 # the runner is the process Claude Code waits for: `exec`, `trap`, `wait` and redirections of the command stay its own.
-# `export -n`, not `unset`: a second copy of the snippet has to see the mark too, or the runners start each other forever.
+# `export -n`, not `unset`: a second copy of the snippet has to see the mark too, or the runners start each other
+# forever.
 _SHELL: str = """
 if [ -n "${{__ENV_GUARD:-}}" ]; then
   export -n __ENV_GUARD
@@ -53,6 +54,8 @@ elif [ -n "${{BASH_EXECUTION_STRING:-}}" ] && [ -x {python} ] && [ -r {script} ]
 fi
 """
 _ANY_SHELL: re.Pattern[str] = re.compile(r'\nif \[ -n "\$\{__ENV_GUARD:-\}" \]; then\n.*?\nfi\n', re.DOTALL)
+_LOOPING_SHELL: re.Pattern[str] = re.compile(  # before 2.1.1
+    _ANY_SHELL.pattern.replace(r"then\n", r"then\n  unset __ENV_GUARD\n"), re.DOTALL)
 _IDLE: float = 0.3
 _MAX_HELD: int = 1 << 20
 _MAX_KEY: int = 1 << 14
@@ -70,10 +73,11 @@ def session_start() -> None:
     if env_file and os.name == "posix" and shell != "zsh":
         snippet = _SHELL.format(python=shlex.quote(sys.executable), script=shlex.quote(os.path.realpath(__file__)))
         path = Path(env_file)
-        # A session resumed after a plugin update still has the snippet of the old version, maybe in a file next to ours.
+        # A session resumed after a plugin update still has the snippet of the old version. In the files next to ours
+        # only the looping ones go: a later one is a second copy of env-guard (the user's, the project's), harmless.
         for file in {path, *path.parent.glob("sessionstart-hook-*.sh")}:
             text = file.read_text(encoding="utf-8") if file.exists() else ""
-            wanted = _ANY_SHELL.sub("", text) + (snippet if file == path else "")
+            wanted = _ANY_SHELL.sub("", text) + snippet if file == path else _LOOPING_SHELL.sub("", text)
             if wanted != text:
                 file.write_text(wanted, encoding="utf-8")
     else:

@@ -196,23 +196,42 @@ class Hooks(unittest.TestCase):
         self.hook("SessionStart")
         self.assertEqual((self.root / "env.sh").read_text().count("BASH_EXECUTION_STRING:-"), 1)
 
+    def start(self, hooks: Path, file: Path) -> None:
+        subprocess.run([sys.executable, "-I", str(hooks / "guard.py")], text=True, capture_output=True, check=True,
+                       env={**self.env, "CLAUDE_ENV_FILE": str(file)}, input='{"hook_event_name": "SessionStart"}')
+
+    def source(self, *files: Path) -> str:
+        """A command after these env files. Killed as a group: runners that start each other never end by themselves."""
+        sources = "; ".join(f"source {f}" for f in files)
+        shell = subprocess.Popen(["bash", "-c", f"{sources}; eval 'echo x={PW}; exit 3'"], text=True,
+                                 stdout=subprocess.PIPE, start_new_session=True, cwd=self.root)
+        try:
+            return shell.communicate(timeout=5)[0]
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(shell.pid, signal.SIGKILL)
+
     def test_plugin_update_in_an_open_session(self) -> None:
         """Snippets of two versions used to start each other's runner forever."""
         old, files = self.root / "old", [self.root / f"sessionstart-hook-{i}.sh" for i in (0, 1)]
         shutil.copytree(HOOKS, old)
+        guard = old / "guard.py"
+        guard.write_text(guard.read_text().replace("  export -n __ENV_GUARD", "  unset __ENV_GUARD"))  # as before 2.1.1
         for hooks, file in ((old, files[0]), (old, files[1]), (HOOKS, files[1])):
-            subprocess.run([sys.executable, "-I", str(hooks / "guard.py")], text=True, capture_output=True, check=True,
-                           env={**self.env, "CLAUDE_ENV_FILE": str(file)}, input='{"hook_event_name": "SessionStart"}')
+            self.start(hooks, file)
         text = "".join(f.read_text() for f in files)
         self.assertEqual((text.count("BASH_EXECUTION_STRING:-"), str(old) in text), (1, False))
-        (self.root / "twice.sh").write_text(text * 2)
-        shell = subprocess.Popen(["bash", "-c", f"source {self.root}/twice.sh; eval 'echo hi'"], text=True,
-                                 stdout=subprocess.PIPE, start_new_session=True)
-        try:
-            self.assertEqual(shell.communicate(timeout=5)[0], "hi\n")
-        finally:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(shell.pid, signal.SIGKILL)
+        self.assertEqual(self.source(*files), "x=[MASKED:DB_PASSWORD]\n")
+
+    def test_two_copies_in_one_session(self) -> None:
+        """The plugin of the user and a copy in the project: neither removes the other, the output is masked once."""
+        copy, files = self.root / "copy", [self.root / f"sessionstart-hook-{i}.sh" for i in (0, 1)]
+        shutil.copytree(HOOKS, copy)
+        for hooks, file in ((HOOKS, files[0]), (copy, files[1]), (HOOKS, files[0])):
+            self.start(hooks, file)
+        for file in files:
+            self.assertEqual(file.read_text().count("BASH_EXECUTION_STRING:-"), 1)
+        self.assertEqual(self.source(*files), "x=[MASKED:DB_PASSWORD]\n")
 
     def test_read(self) -> None:
         text = (self.root / "back/.env").read_text()
